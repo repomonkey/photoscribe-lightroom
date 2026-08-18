@@ -207,7 +207,13 @@ local function generateFor(photo, settings)
     '{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,' .. b64 .. '"}}' ..
     ']}],' ..
     '"response_format":{"type":"json_schema","json_schema":' .. SCHEMA_JSON .. '},' ..
-    '"temperature":0.3,"max_tokens":1024,"stream":false}'
+    -- Turn off "thinking". Reasoning models (Gemma 4 and similar) spend the
+    -- whole token budget on a reasoning pass before writing any answer —
+    -- measured at 840-1600 tokens for one photo in the desktop app, which
+    -- overruns max_tokens and truncates the JSON mid-write. Without this the
+    -- reply comes back empty and every photo fails.
+    '"reasoning_effort":"none",' ..
+    '"temperature":0.3,"max_tokens":2048,"stream":false}'
 
   local headers = { { field = 'Content-Type', value = 'application/json' } }
   local response, respHeaders = LrHttp.post(settings.endpoint, body, headers)
@@ -223,6 +229,13 @@ local function generateFor(photo, settings)
   local choice = envelope.choices and envelope.choices[1]
   local content = choice and choice.message and choice.message.content
   if not content or content == '' then
+    -- Empty content with finish_reason "length" means the model ran out of
+    -- room mid-thought. Saying "empty response" sends people off changing
+    -- models when the budget is the actual problem.
+    if choice and choice.finish_reason == 'length' then
+      return nil, 'the model ran out of tokens before finishing — it spent the '
+        .. 'budget on reasoning. Try a model without a thinking mode.'
+    end
     return nil, 'empty response from model'
   end
 
